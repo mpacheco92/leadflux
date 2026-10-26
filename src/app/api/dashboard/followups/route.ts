@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/server'
 import { grupo1Msg1, grupo1Msg2, grupo1Msg3, grupo1Msg4 } from '@/lib/followup/templates-grupo1'
-import { grupo2Msg1, grupo2Msg2, grupo2Msg3, grupo2Msg4, grupo2Msg5 } from '@/lib/followup/templates-grupo2'
+import { grupo2Msg1, grupo2Msg2, grupo2Msg3, grupo2Msg4, grupo2Msg5, grupo2Msg6 } from '@/lib/followup/templates-grupo2'
 
 // Retorna o texto correspondente da mensagem com base no grupo e número
 function getFollowupText(grupo: string, msgNumber: number, leadName: string | null): string {
@@ -20,6 +20,7 @@ function getFollowupText(grupo: string, msgNumber: number, leadName: string | nu
       case 3: return grupo2Msg3(leadName)
       case 4: return grupo2Msg4(leadName)
       case 5: return grupo2Msg5(leadName)
+      case 6: return grupo2Msg6(leadName)
       default: return ''
     }
   }
@@ -100,9 +101,9 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // Mapeia mensagens enviadas por lead e se já recebeu mensagem hoje
+    // Mapeia mensagens enviadas por lead e quais mensagens foram enviadas hoje
     const sentMap = new Map<string, Set<number>>()
-    const sentTodayMap = new Map<string, boolean>()
+    const sentTodayNumbers = new Map<string, Set<number>>()
 
     for (const item of followups || []) {
       const key = `${item.lead_id}-${item.grupo}`
@@ -113,18 +114,16 @@ export async function GET(request: NextRequest) {
 
       const sentDateBrt = getBrasiliaDateStr(new Date(item.sent_at))
       if (sentDateBrt === todayStr) {
-        sentTodayMap.set(item.lead_id, true)
+        if (!sentTodayNumbers.has(item.lead_id)) {
+          sentTodayNumbers.set(item.lead_id, new Set())
+        }
+        sentTodayNumbers.get(item.lead_id)!.add(item.msg_number)
       }
     }
 
     const scheduledItems = []
 
     for (const lead of leadsByPhone.values()) {
-      // REGRA DE OURO: Lead não pode receber 2 mensagens no mesmo dia
-      if (sentTodayMap.get(lead.id)) {
-        continue
-      }
-
       const grupo = lead.status === 'novo_lead' ? 'grupo1' : 'grupo2'
       const dateField = grupo === 'grupo1' ? lead.created_at : lead.trial_started_at
       if (!dateField) continue
@@ -134,6 +133,7 @@ export async function GET(request: NextRequest) {
       const refMs = new Date(refDateBrt + 'T00:00:00Z').getTime()
       const nowMs = new Date(todayStr + 'T00:00:00Z').getTime()
       const daysSinceRef = Math.floor((nowMs - refMs) / DAY)
+      const elapsedHours = (now.getTime() - refDate.getTime()) / HOUR
       const sentSteps = sentMap.get(`${lead.id}-${grupo}`) || new Set<number>()
 
       let targetMsg: number | null = null
@@ -165,34 +165,56 @@ export async function GET(request: NextRequest) {
           }
         }
       } else if (grupo === 'grupo2') {
-        if (daysSinceRef === 0) {
-          if (!sentSteps.has(1)) {
-            targetMsg = 1
+        const isBeforeD1Evening = daysSinceRef === 0 || (daysSinceRef === 1 && currentBrasiliaHour < 19)
+
+        if (isBeforeD1Evening) {
+          if (!sentSteps.has(1) && !sentSteps.has(2)) {
+            if (elapsedHours < 3) {
+              targetMsg = 1
+              scheduledTimeStr = new Date(refDate.getTime() + 1 * HOUR).toISOString()
+            } else {
+              targetMsg = 2
+              scheduledTimeStr = new Date(refDate.getTime() + 3 * HOUR).toISOString()
+            }
+          } else if (!sentSteps.has(2)) {
+            targetMsg = 2
             scheduledTimeStr = new Date(refDate.getTime() + 3 * HOUR).toISOString()
           }
-        } else if (daysSinceRef === 1 && currentBrasiliaHour < 19 && !sentSteps.has(1)) {
-          targetMsg = 1
-          scheduledTimeStr = new Date(refDate.getTime() + 3 * HOUR).toISOString()
         } else if (daysSinceRef === 1 || daysSinceRef === 2) {
-          if (!sentSteps.has(2)) {
-            targetMsg = 2
-            scheduledTimeStr = `${todayStr}T19:00:00-03:00`
-          }
-        } else if (daysSinceRef === 3 || daysSinceRef === 4) {
           if (!sentSteps.has(3)) {
             targetMsg = 3
             scheduledTimeStr = `${todayStr}T19:00:00-03:00`
           }
-        } else if (daysSinceRef === 5 || daysSinceRef === 6) {
+        } else if (daysSinceRef === 3 || daysSinceRef === 4) {
           if (!sentSteps.has(4)) {
             targetMsg = 4
             scheduledTimeStr = `${todayStr}T19:00:00-03:00`
           }
-        } else if (daysSinceRef >= 7) {
+        } else if (daysSinceRef === 5 || daysSinceRef === 6) {
           if (!sentSteps.has(5)) {
             targetMsg = 5
             scheduledTimeStr = `${todayStr}T19:00:00-03:00`
           }
+        } else if (daysSinceRef >= 7) {
+          if (!sentSteps.has(6)) {
+            targetMsg = 6
+            scheduledTimeStr = `${todayStr}T19:00:00-03:00`
+          }
+        }
+      }
+
+      // REGRA DE OURO: Lead não pode receber 2 mensagens no mesmo dia,
+      // EXCETO no Grupo 2 onde a MSG 2 (3h) pode ocorrer no mesmo dia que a MSG 1 (1h).
+      const sentToday = sentTodayNumbers.get(lead.id)
+      if (sentToday && sentToday.size > 0 && targetMsg) {
+        const isGrupo2Msg2Allowed =
+          grupo === 'grupo2' &&
+          targetMsg === 2 &&
+          sentToday.has(1) &&
+          !sentToday.has(2)
+
+        if (!isGrupo2Msg2Allowed) {
+          continue
         }
       }
 

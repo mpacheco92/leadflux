@@ -40,13 +40,12 @@ export async function PATCH(
       capiPromise = sendPurchaseEvent(lead.phone, lead.id, 29.0, lead.ctwa || undefined)
     } else if (status === 'teste_ativo') {
       updates.paid_at = null
-      if (!lead.trial_started_at) {
-        updates.trial_started_at = now
-      }
+      updates.trial_started_at = now
       capiPromise = sendLeadSubmittedEvent(lead.phone, lead.id, lead.ctwa || undefined)
     } else if (status === 'novo_lead') {
       updates.paid_at = null
       updates.trial_started_at = null
+      updates.created_at = now
     }
 
     const { data: updatedLead, error: updateError } = await supabaseAdmin

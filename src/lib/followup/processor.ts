@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase/server'
 import { sendTextMessage } from '@/lib/evolution/client'
 import { grupo1Msg1, grupo1Msg2, grupo1Msg3, grupo1Msg4 } from './templates-grupo1'
-import { grupo2Msg1, grupo2Msg2, grupo2Msg3, grupo2Msg4, grupo2Msg5 } from './templates-grupo2'
+import { grupo2Msg1, grupo2Msg2, grupo2Msg3, grupo2Msg4, grupo2Msg5, grupo2Msg6 } from './templates-grupo2'
 
 /**
  * Configuração dos fluxos de follow-up.
@@ -13,15 +13,16 @@ import { grupo2Msg1, grupo2Msg2, grupo2Msg3, grupo2Msg4, grupo2Msg5 } from './te
  *   D+5: MSG4 = às 18h BRT
  *
  * GRUPO 2 (teste_ativo): baseado em trial_started_at
- *   D+0: MSG1 = +3 horas após teste (apenas no mesmo dia D+0)
- *   D+1: MSG2 = às 19h BRT
- *   D+3: MSG3 = às 19h BRT
- *   D+5: MSG4 = às 19h BRT
- *   D+7: MSG5 = às 19h BRT
+ *   D+0: MSG1 = +1 hora após teste (qualquer horário)
+ *   D+0: MSG2 = +3 horas após teste (qualquer horário)
+ *   D+1: MSG3 = às 19h BRT
+ *   D+3: MSG4 = às 19h BRT
+ *   D+5: MSG5 = às 19h BRT
+ *   D+7: MSG6 = às 19h BRT
  *
  * Intervalo de 1 minuto entre envios para evitar bloqueio do WhatsApp.
- * NUNCA envia mais de 1 mensagem por dia para o mesmo lead.
- * Leads antigos NUNCA recebem MSG1 do passado se já estão em D+1 ou posterior.
+ * NUNCA envia mais de 1 mensagem por dia para o mesmo lead (exceto MSG 1 e MSG 2 do Grupo 2 no D+0).
+ * Leads antigos NUNCA recebem mensagens expiradas do passado.
  */
 
 const HOUR = 60 * 60 * 1000
@@ -46,6 +47,7 @@ export const GRUPO2_STEPS: FollowupStep[] = [
   { msgNumber: 3, getTemplate: grupo2Msg3 },
   { msgNumber: 4, getTemplate: grupo2Msg4 },
   { msgNumber: 5, getTemplate: grupo2Msg5 },
+  { msgNumber: 6, getTemplate: grupo2Msg6 },
 ]
 
 interface ProcessResult {
@@ -76,9 +78,6 @@ function sleep(ms: number): Promise<void> {
 /**
  * Determina exatamente qual mensagem (step) o lead tem direito a receber agora,
  * respeitando a idade do lead em dias (D+0, D+1, D+3, D+5, D+7).
- *
- * Se o lead entrou ontem ou antes, ele NUNCA receberá a MSG1 (que era exclusiva do D+0).
- * Receberá apenas a mensagem respectiva à fase atual dele (às 18h ou 19h BRT).
  */
 function getTargetStepForLead(
   grupo: 'grupo1' | 'grupo2',
@@ -99,7 +98,6 @@ function getTargetStepForLead(
     // MSG 1: Deve ser enviada 2 horas após a conversa.
     // É válida se ainda não foi enviada E estamos antes do horário do primeiro disparo diário (18h do D+1).
     if (!sentSteps.has(1)) {
-      // Se já passou das 18h do D+1 ou já se passaram mais de 24h, a MSG1 expirou (vai direto pra fase diária)
       const isBeforeD1Evening = daysSinceRef === 0 || (daysSinceRef === 1 && brasiliaHour < 18)
       if (elapsedHours >= 2 && isBeforeD1Evening) {
         return GRUPO1_STEPS[0] // MSG 1
@@ -135,12 +133,19 @@ function getTargetStepForLead(
       return null
     }
   } else if (grupo === 'grupo2') {
-    // MSG 1: Deve ser enviada 3 horas após o teste.
-    // É válida se ainda não foi enviada E estamos antes do horário do primeiro disparo diário (19h do D+1).
-    if (!sentSteps.has(1)) {
-      const isBeforeD1Evening = daysSinceRef === 0 || (daysSinceRef === 1 && brasiliaHour < 19)
-      if (elapsedHours >= 3 && isBeforeD1Evening) {
+    const isBeforeD1Evening = daysSinceRef === 0 || (daysSinceRef === 1 && brasiliaHour < 19)
+
+    // MSG 1: 1 hora após virar teste
+    if (!sentSteps.has(1) && !sentSteps.has(2)) {
+      if (elapsedHours >= 1 && elapsedHours < 3 && isBeforeD1Evening) {
         return GRUPO2_STEPS[0] // MSG 1
+      }
+    }
+
+    // MSG 2: 3 horas após virar teste
+    if (!sentSteps.has(2)) {
+      if (elapsedHours >= 3 && isBeforeD1Evening) {
+        return GRUPO2_STEPS[1] // MSG 2
       }
     }
 
@@ -149,34 +154,34 @@ function getTargetStepForLead(
       return null
     }
 
-    // D+1 ou D+2 -> Alvo é MSG 2
+    // D+1 ou D+2 -> Alvo é MSG 3
     if (daysSinceRef === 1 || daysSinceRef === 2) {
-      if (!sentSteps.has(2)) {
-        return GRUPO2_STEPS[1] // MSG 2
-      }
-      return null
-    }
-
-    // D+3 ou D+4 -> Alvo é MSG 3
-    if (daysSinceRef === 3 || daysSinceRef === 4) {
       if (!sentSteps.has(3)) {
         return GRUPO2_STEPS[2] // MSG 3
       }
       return null
     }
 
-    // D+5 ou D+6 -> Alvo é MSG 4
-    if (daysSinceRef === 5 || daysSinceRef === 6) {
+    // D+3 ou D+4 -> Alvo é MSG 4
+    if (daysSinceRef === 3 || daysSinceRef === 4) {
       if (!sentSteps.has(4)) {
         return GRUPO2_STEPS[3] // MSG 4
       }
       return null
     }
 
-    // D+7 em diante -> Alvo é MSG 5
-    if (daysSinceRef >= 7) {
+    // D+5 ou D+6 -> Alvo é MSG 5
+    if (daysSinceRef === 5 || daysSinceRef === 6) {
       if (!sentSteps.has(5)) {
         return GRUPO2_STEPS[4] // MSG 5
+      }
+      return null
+    }
+
+    // D+7 em diante -> Alvo é MSG 6
+    if (daysSinceRef >= 7) {
+      if (!sentSteps.has(6)) {
+        return GRUPO2_STEPS[5] // MSG 6
       }
       return null
     }
@@ -262,8 +267,8 @@ async function processGrupo(
 
   // Mapeamento: quais mensagens cada lead já recebeu
   const sentMap = new Map<string, Set<number>>()
-  // Mapeamento: se o lead já recebeu QUALQUER mensagem hoje (Brasília)
-  const sentTodayMap = new Map<string, boolean>()
+  // Mapeamento: quais mensagens o lead já recebeu hoje (Brasília)
+  const sentTodayNumbers = new Map<string, Set<number>>()
 
   for (const msg of sentMessages || []) {
     if (!sentMap.has(msg.lead_id)) {
@@ -273,7 +278,10 @@ async function processGrupo(
 
     const sentDateBrt = getBrasiliaDateStr(new Date(msg.sent_at))
     if (sentDateBrt === todayStr) {
-      sentTodayMap.set(msg.lead_id, true)
+      if (!sentTodayNumbers.has(msg.lead_id)) {
+        sentTodayNumbers.set(msg.lead_id, new Set())
+      }
+      sentTodayNumbers.get(msg.lead_id)!.add(msg.msg_number)
     }
   }
 
@@ -283,8 +291,7 @@ async function processGrupo(
   let needsDelay = false
 
   for (const lead of leads) {
-    // REGRA DE OURO: O lead NÃO pode receber 2 ou mais mensagens no mesmo dia
-    if (sentTodayMap.get(lead.id) || phonesSentThisRun.has(lead.phone)) {
+    if (phonesSentThisRun.has(lead.phone)) {
       result.skipped++
       continue
     }
@@ -297,6 +304,22 @@ async function processGrupo(
     if (!targetStep) {
       // Nenhuma mensagem elegível para este lead neste momento
       continue
+    }
+
+    // REGRA DE OURO: Lead não pode receber 2 mensagens no mesmo dia,
+    // EXCETO no Grupo 2 onde a MSG 2 (3h) pode ocorrer no mesmo dia após a MSG 1 (1h).
+    const sentToday = sentTodayNumbers.get(lead.id)
+    if (sentToday && sentToday.size > 0) {
+      const isGrupo2Msg2Allowed =
+        grupo === 'grupo2' &&
+        targetStep.msgNumber === 2 &&
+        sentToday.has(1) &&
+        !sentToday.has(2)
+
+      if (!isGrupo2Msg2Allowed) {
+        result.skipped++
+        continue
+      }
     }
 
     // Intervalo de 1 minuto entre disparos
@@ -332,7 +355,10 @@ async function processGrupo(
       await sendTextMessage(lead.phone, text)
 
       onSent(result)
-      sentTodayMap.set(lead.id, true)
+      if (!sentTodayNumbers.has(lead.id)) {
+        sentTodayNumbers.set(lead.id, new Set())
+      }
+      sentTodayNumbers.get(lead.id)!.add(targetStep.msgNumber)
       phonesSentThisRun.add(lead.phone)
       sentSteps.add(targetStep.msgNumber)
       needsDelay = true
