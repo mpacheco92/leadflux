@@ -10,7 +10,7 @@ interface CapiEventOptions {
   ctwaClid?: string
 }
 
-const META_PAGE_ID = process.env.META_PAGE_ID || '294634100390047'
+const META_PAGE_ID = process.env.META_PAGE_ID || '1485999064589295'
 
 export async function sendMetaCapiEvent({
   eventName,
